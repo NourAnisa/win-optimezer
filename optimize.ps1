@@ -1,18 +1,21 @@
 <#
 .SYNOPSIS
-    Win-Optimizer (Work-Safe Ultra-Light Edition)
+    Win-Optimizer (Level Aman Maksimal untuk Kerja: Target Idle 1.8 - 2.8 GB RAM)
     Repository: https://github.com/NourAnisa/win-optimezer
 
 .DESCRIPTION
-    Satu file skrip PowerShell ringan untuk menurunkan pemakaian RAM idle (target <= 3 GB)
-    dan CPU agar laptop kencang kembali, tetapi TETAP AMAN 100% untuk kerja harian:
-      - Menjaga Office, Browser, Wi-Fi, Audio, Mic/Kamera, Printer, Windows Defender,
-        Kalkulator, Paint, Snipping Tool, & Microsoft Store tetap berjalan normal.
-      - Mematikan Widgets (WebView2), Copilot, Bing Web Search di Start Menu, Background UWP,
-        Edge/Chrome Background Boost, Telemetry, SysMain, & Game DVR (hemat 1-3 GB RAM).
-      - Mengaktifkan Memory Compression + Page Combining bawaan Windows & mematikan Fast Startup
-        agar RAM selalu bersih setiap laptop dinyalakan.
-      - Menyediakan Startup Manager interaktif & Trim RAM instan tanpa aplikasi background.
+    Satu file skrip PowerShell ringan & aman tanpa install untuk menekan pemakaian RAM idle
+    mendekati ~1.8 - 2.8 GB dan menurunkan lonjakan CPU 100%, dengan TETAP menjaga semua
+    kebutuhan kerja harian aktif normal:
+      - Menjaga Office, Browser, Wi-Fi/LAN, Audio, Mic/Kamera, Printer (Spooler),
+        Windows Defender, Kalkulator, Paint, Snipping Tool, & Microsoft Store tetap normal.
+      - Konsolidasi svchost.exe (SvcHostSplitThresholdInKB) agar puluhan service tidak
+        memakan RAM overhead terpisah (hemat ~300-600 MB RAM setelah restart).
+      - Mematikan Widgets (paket WebExperience WebView2), Copilot, Search Highlights / Bing Web,
+        Background Apps UWP, Edge Prelaunch/Startup Boost, Chrome Background, SysMain,
+        Game DVR, Telemetry, & service sync Mail/People (Manual).
+      - Mengaktifkan Memory Compression + Page Combining & mematikan Fast Startup.
+      - Startup Manager lengkap, Trim RAM instan (EmptyWorkingSet), toggle Hibernate, & Revert.
 
 .EXAMPLE
     # PowerShell / Terminal (Run as administrator):
@@ -44,11 +47,12 @@ function Set-RegValue([string]$Path, [string]$Name, $Value, [string]$Type = 'DWo
 function Get-SystemSnapshot {
     $os = Get-CimInstance Win32_OperatingSystem
     $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
-    $totalRamGB = [math]::Round($os.TotalVisibleMemorySize / 1MB, 2)
+    $totalRamKB = [int64]$os.TotalVisibleMemorySize
+    $totalRamGB = [math]::Round($totalRamKB / 1MB, 2)
     $freeRamGB  = [math]::Round($os.FreePhysicalMemory / 1MB, 2)
-    $usedRamGB  = [math]::Round(($os.TotalVisibleMemorySize - $os.FreePhysicalMemory) / 1MB, 2)
-    $usedRamPct = if ($os.TotalVisibleMemorySize -gt 0) {
-        [math]::Round((($os.TotalVisibleMemorySize - $os.FreePhysicalMemory) / $os.TotalVisibleMemorySize) * 100, 1)
+    $usedRamGB  = [math]::Round(($totalRamKB - $os.FreePhysicalMemory) / 1MB, 2)
+    $usedRamPct = if ($totalRamKB -gt 0) {
+        [math]::Round((($totalRamKB - $os.FreePhysicalMemory) / $totalRamKB) * 100, 1)
     } else { 0 }
     $drv = Get-PSDrive C -ErrorAction SilentlyContinue
     $freeDiskGB = if ($drv) { [math]::Round($drv.Free / 1GB, 2) } else { 0 }
@@ -58,6 +62,7 @@ function Get-SystemSnapshot {
         OSName      = $os.Caption
         CPUName     = $cpu.Name.Trim()
         CPULoad     = $cpuLoad
+        TotalRamKB  = $totalRamKB
         TotalRamGB  = $totalRamGB
         FreeRamGB   = $freeRamGB
         UsedRamGB   = $usedRamGB
@@ -69,12 +74,12 @@ function Get-SystemSnapshot {
 function Show-Header {
     Clear-Host
     $snap = Get-SystemSnapshot
-    $adminTxt = if (Test-IsAdmin) { "ADMINISTRATOR (Akses Penuh)" } else { "USER BIASA (Butuh Admin untuk hasil <= 3 GB)" }
+    $adminTxt = if (Test-IsAdmin) { "ADMINISTRATOR (Akses Penuh)" } else { "USER BIASA (Butuh Admin untuk hasil maksimal)" }
     $adminCol = if (Test-IsAdmin) { "Green" } else { "Yellow" }
-    $ramCol   = if ($snap.UsedRamGB -le 3.2) { "Green" } elseif ($snap.UsedRamGB -le 5.0) { "Yellow" } else { "Red" }
+    $ramCol   = if ($snap.UsedRamGB -le 2.8) { "Green" } elseif ($snap.UsedRamGB -le 4.2) { "Yellow" } else { "Red" }
 
     Write-Host "======================================================================" -ForegroundColor Cyan
-    Write-Host "     WIN-OPTIMIZER - Mode Kerja Ultra-Ringan (Target Idle <= 3 GB)    " -ForegroundColor White
+    Write-Host "   WIN-OPTIMIZER - Level Aman Maksimal Kerja (Target Idle 1.8-2.8 GB) " -ForegroundColor White
     Write-Host "======================================================================" -ForegroundColor Cyan
     Write-Host (" Mode      : {0}" -f $adminTxt) -ForegroundColor $adminCol
     Write-Host (" Sistem    : {0}" -f $snap.OSName)
@@ -95,7 +100,7 @@ function Show-TopProcesses {
 
 function Invoke-RamTrim {
     $before = (Get-SystemSnapshot).UsedRamGB
-    Write-Info "Membersihkan Working Set RAM yang tidak aktif (aman, tanpa mematikan aplikasi kerja)..."
+    Write-Info "Membersihkan Working Set RAM tidak aktif (aman, tanpa menutup aplikasi kerja)..."
 
     if (-not ('WinOptMem.NativeMethods' -as [type])) {
         $sig = @'
@@ -183,31 +188,38 @@ function Invoke-StorageCleanup {
 
     $drvAfter = (Get-PSDrive C).Free
     $freedMB = [math]::Round(($drvAfter - $drvBefore) / 1MB, 1)
-    Write-Ok ("Storage bersih! Ruang bertambah: {0} MB | Sisa C: {1:N2} GB" -f $freedMB, ($drvAfter / 1GB))
+    Write-Ok ("Storage bersih! Ruang bertambah: {0} MB | Sisa C: sekarang {1:N2} GB" -f $freedMB, ($drvAfter / 1GB))
 }
 
-function Invoke-WorkSafeLowRamOptimization {
+function Invoke-WorkSafeMaxLowRamOptimization {
     if (-not (Test-IsAdmin)) {
-        Write-Warn "Optimasi RAM <= 3 GB memerlukan PowerShell Administrator."
+        Write-Warn "Optimasi Level Aman Maksimal memerlukan PowerShell Administrator."
         return
     }
 
-    Write-Info "Mengaktifkan Memory Compression & Page Combining bawaan Windows..."
+    $snap = Get-SystemSnapshot
+
+    Write-Info "1/5 Mengaktifkan Memory Compression + Page Combining & konsolidasi svchost.exe..."
     Enable-MMAgent -MemoryCompression -PageCombining -ErrorAction SilentlyContinue | Out-Null
 
-    Write-Info "Menonaktifkan service pemakan RAM/CPU yang TIDAK dibutuhkan kerja harian..."
-    # Catatan: Printer (Spooler), Wi-Fi, Audio, Defender, Bluetooth, & Store tetap AKTIF normal.
+    # Gabungkan puluhan proses svchost terpisah sesuai kapasitas RAM (hemat ~300-600 MB RAM setelah restart)
+    $splitThresholdKB = [math]::Max(33554432, [int]([math]::Min($snap.TotalRamKB + 2097152, 268435456)))
+    Set-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control' 'SvcHostSplitThresholdInKB' $splitThresholdKB
+
+    Write-Info "2/5 Menonaktifkan service boros RAM/CPU tanpa menyentuh fitur kerja..."
+    # Printer (Spooler), Wi-Fi, Audio, Defender, Bluetooth, Office ClickToRun, & Store tetap AKTIF normal.
     $servicesToDisable = @(
-        'SysMain',          # Superfetch: sering memakan 500 MB - 2 GB RAM preload & bikin Disk 100%
-        'DiagTrack',        # Telemetry Windows
-        'dmwappushservice', # WAP Push Telemetry
-        'WerSvc',           # Windows Error Reporting Service
-        'RetailDemo',       # Demo toko
-        'MapsBroker',       # Offline Maps background
-        'WMPNetworkSvc',    # Media Player Network Sharing
-        'Fax',              # Layanan Fax
-        'wisvc',            # Windows Insider Service
-        'WalletService'     # Wallet Service
+        'SysMain',            # Superfetch (sering preload GB RAM & bikin Disk 100%)
+        'DiagTrack',          # Telemetry Windows
+        'dmwappushservice',   # WAP Push Telemetry
+        'WerSvc',             # Windows Error Reporting
+        'RetailDemo',         # Retail Demo
+        'MapsBroker',         # Offline Maps
+        'WMPNetworkSvc',      # Windows Media Player Network Sharing
+        'Fax',                # Fax Service
+        'wisvc',              # Windows Insider Service
+        'WalletService',      # Wallet Service
+        'NvTelemetryContainer'# NVIDIA Telemetry (driver GPU NVIDIA tetap berjalan normal)
     )
 
     foreach ($svc in $servicesToDisable) {
@@ -218,73 +230,99 @@ function Invoke-WorkSafeLowRamOptimization {
         }
     }
 
-    # Layanan berat tapi kadang dipakai fitur opsional -> set ke Manual (hanya jalan kalau dibuka)
-    foreach ($svc in @('WSearch', 'DoSvc', 'XblAuthManager', 'XblGameSave', 'XboxNetApiSvc', 'XboxGipSvc')) {
+    # Layanan background yang tidak dibutuhkan kerja aktif -> set Manual (jalan hanya jika dipanggil)
+    $manualServices = @(
+        'WSearch',
+        'DoSvc',
+        'OneSyncSvc',
+        'UserDataSvc',
+        'UnistoreSvc',
+        'PimIndexMaintenanceSvc',
+        'MessagingService',
+        'PhoneSvc',
+        'XblAuthManager',
+        'XblGameSave',
+        'XboxNetApiSvc',
+        'XboxGipSvc'
+    )
+    foreach ($svc in $manualServices) {
+        Get-Service -Name "$svc*" -ErrorAction SilentlyContinue | ForEach-Object {
+            Stop-Service -Name $_.Name -Force -ErrorAction SilentlyContinue
+        }
         if (Get-Service -Name $svc -ErrorAction SilentlyContinue) {
-            Stop-Service -Name $svc -Force -ErrorAction SilentlyContinue
             Set-Service -Name $svc -StartupType Manual -ErrorAction SilentlyContinue
         }
     }
-    Write-Ok "Service opsional (WSearch, DoSvc, Xbox background) diatur ke Manual."
+    Write-Ok "Service sync & background opsional (WSearch, DoSvc, OneSync, Mail/Xbox) diatur ke Manual."
 
-    Write-Info "Mematikan Widgets, Copilot, Bing Start Search, & Background UWP (hemat ~500-1200 MB RAM)..."
-    # Widgets / News & Interests (WebView2 ini memakan ~300-500 MB RAM saat idle)
+    Write-Info "3/5 Mematikan Widgets (WebView2), Copilot, Search Highlights, & Browser Prelaunch..."
+    # Widgets & Search Highlights (hilangkan msedgewebview2 / WebExperience di idle)
     Set-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Dsh' 'AllowNewsAndInterests' 0
     Set-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'TaskbarDa' 0
     Set-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'TaskbarMn' 0
-
-    # Copilot & Search Bing Web Suggestions (memangkas RAM SearchHost & EdgeWebView2)
-    Set-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsCopilot' 'TurnOffWindowsCopilot' 1
-    Set-RegValue 'HKCU:\Software\Policies\Microsoft\Windows\WindowsCopilot' 'TurnOffWindowsCopilot' 1
+    Set-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Search' 'EnableDynamicContentInWSB' 0
+    Set-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Search' 'DisableWebSearch' 1
+    Set-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Search' 'ConnectedSearchUseWeb' 0
+    Set-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Search' 'AllowSearchToUseLocation' 0
     Set-RegValue 'HKCU:\Software\Policies\Microsoft\Windows\Explorer' 'DisableSearchBoxSuggestions' 1
     Set-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Search' 'BingSearchEnabled' 0
 
-    # Matikan Background Apps UWP (Store tetap bisa dibuka manual untuk kerja/download)
+    # Copilot
+    Set-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsCopilot' 'TurnOffWindowsCopilot' 1
+    Set-RegValue 'HKCU:\Software\Policies\Microsoft\Windows\WindowsCopilot' 'TurnOffWindowsCopilot' 1
+
+    # Background Apps UWP & Browser Background/Prelaunch
     Set-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\BackgroundAccessApplications' 'GlobalUserDisabled' 1
     Set-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Search' 'BackgroundAppGlobalToggle' 0
     Set-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\AppPrivacy' 'LetAppsRunInBackground' 2
 
-    # Matikan Edge Startup Boost & Chrome/Edge Background Mode (browser hemat RAM saat ditutup)
     Set-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' 'StartupBoostEnabled' 0
     Set-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' 'BackgroundModeEnabled' 0
+    Set-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' 'AllowPrelaunch' 0
+    Set-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' 'TabPreloading' 0
     Set-RegValue 'HKLM:\SOFTWARE\Policies\Google\Chrome' 'BackgroundModeEnabled' 0
 
-    # Matikan iklan Start Menu, Suggestions, & Telemetry
+    # Matikan iklan Start Menu, Suggestions, Telemetry, & Game DVR
     Set-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection' 'AllowTelemetry' 0
     Set-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' 'SystemPaneSuggestionsEnabled' 0
     Set-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' 'SubscribedContent-338388Enabled' 0
     Set-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' 'SubscribedContent-338389Enabled' 0
     Set-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo' 'Enabled' 0
-
-    # Matikan Game DVR background recording (Win+Alt+G tetap tidak jalan diam-diam)
     Set-RegValue 'HKCU:\System\GameConfigStore' 'GameDVR_Enabled' 0
     Set-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\GameDVR' 'AllowGameDVR' 0
 
-    # Matikan Fast Startup agar RAM benar-benar bersih setiap laptop dimatikan & dinyalakan
+    # Matikan Fast Startup agar RAM selalu bersih 0 leak tiap kali laptop dimatikan & dinyalakan
     Set-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power' 'HiberbootEnabled' 0
 
-    # Matikan proses widget/webview pengganggu yang mungkin masih berjalan sekarang
+    Write-Info "4/5 Mematikan Scheduled Task Telemetri & menghentikan proses Widgets aktif..."
+    $extraTasks = @(
+        '\Microsoft\Windows\Application Experience\Microsoft Compatibility Appraiser',
+        '\Microsoft\Windows\Application Experience\ProgramDataUpdater',
+        '\Microsoft\Windows\Autochk\Proxy',
+        '\Microsoft\Windows\Customer Experience Improvement Program\Consolidator',
+        '\Microsoft\Windows\Customer Experience Improvement Program\UsbCeip',
+        '\Microsoft\Windows\Diagnosis\Scheduled',
+        '\Microsoft\Windows\DiskDiagnostic\Microsoft-Windows-DiskDiagnosticDataCollector',
+        '\Microsoft\Windows\Feedback\Siuf\DmClient',
+        '\Microsoft\Windows\Feedback\Siuf\DmClientOnScenarioDownload',
+        '\Microsoft\Windows\Maps\MapsToastTask',
+        '\Microsoft\Windows\Maps\MapsUpdateTask',
+        '\Microsoft\Windows\Power Efficiency Diagnostics\AnalyzeSystem',
+        '\Microsoft\Windows\Windows Error Reporting\QueueReporting'
+    )
+    foreach ($t in $extraTasks) {
+        Disable-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue | Out-Null
+    }
+
     Get-Process -Name 'Widgets', 'WidgetService', 'msedgewebview2' -ErrorAction SilentlyContinue |
         Where-Object { $_.Path -notmatch 'Antigravity|Microsoft\.Office' } |
         Stop-Process -Force -ErrorAction SilentlyContinue
 
-    # Matikan scheduled task Telemetry
-    $telemetryTasks = @(
-        '\Microsoft\Windows\Application Experience\Microsoft Compatibility Appraiser',
-        '\Microsoft\Windows\Application Experience\ProgramDataUpdater',
-        '\Microsoft\Windows\Customer Experience Improvement Program\Consolidator',
-        '\Microsoft\Windows\Customer Experience Improvement Program\UsbCeip',
-        '\Microsoft\Windows\DiskDiagnostic\Microsoft-Windows-DiskDiagnosticDataCollector'
-    )
-    foreach ($t in $telemetryTasks) {
-        Disable-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue | Out-Null
-    }
-
-    Write-Ok "Optimasi Low-RAM selesai! (Office, Browser, Printer, Wi-Fi, Audio, & Defender tetap aman)."
+    Write-Ok "5/5 Optimasi Level Aman Maksimal selesai diterapkan!"
 }
 
 function Invoke-UiAndResponsivenessTweaks {
-    Write-Info "Meringankan efek visual Windows tanpa merusak ketajaman teks untuk kerja..."
+    Write-Info "Meringankan efek visual Windows tanpa merusak ketajaman font kerja..."
     Set-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects' 'VisualFXSetting' 3
     Set-RegValue 'HKCU:\Control Panel\Desktop' 'UserPreferencesMask' ([byte[]](0x90,0x12,0x03,0x80,0x10,0x00,0x00,0x00)) 'Binary'
     Set-RegValue 'HKCU:\Control Panel\Desktop\WindowMetrics' 'MinAnimate' '0' 'String'
@@ -293,12 +331,15 @@ function Invoke-UiAndResponsivenessTweaks {
     Set-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' 'EnableTransparency' 0
     Set-RegValue 'HKCU:\Control Panel\Desktop' 'MenuShowDelay' '50' 'String'
     Set-RegValue 'HKCU:\Control Panel\Mouse' 'MouseHoverTime' '150' 'String'
+    Set-RegValue 'HKCU:\Control Panel\Desktop' 'AutoEndTasks' '1' 'String'
+    Set-RegValue 'HKCU:\Control Panel\Desktop' 'HungAppTimeout' '2000' 'String'
+    Set-RegValue 'HKCU:\Control Panel\Desktop' 'WaitToKillAppTimeout' '2000' 'String'
 
     if (Test-IsAdmin) {
         Set-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control' 'WaitToKillServiceTimeout' '2000' 'String'
         powercfg /setactive 381b4222-f694-41f0-9685-ff5bb260df2e | Out-Null
     }
-    Write-Ok "Tampilan UI ringan & responsif selesai diterapkan."
+    Write-Ok "Pengaturan visual & responsivitas selesai diterapkan."
 }
 
 function Invoke-SafeBloatwareRemoval {
@@ -306,8 +347,9 @@ function Invoke-SafeBloatwareRemoval {
         Write-Warn "Hapus bloatware memerlukan PowerShell Administrator."
         return
     }
-    Write-Info "Menghapus aplikasi bawaan bloatware (Office, Store, Kalkulator, Foto, Notepad, & Kamera TIDAK disentuh)..."
+    Write-Info "Menghapus paket Widgets & bloatware aman (Store, Xbox, Kalkulator, Foto, Notepad, & Kamera aman)..."
     $bloatList = @(
+        'MicrosoftWindows.Client.WebExperience', # Widgets WebView2 pack
         'Microsoft.BingNews',
         'Microsoft.BingWeather',
         'Microsoft.BingSearch',
@@ -343,21 +385,31 @@ function Invoke-SafeBloatwareRemoval {
 }
 
 function Invoke-StartupCleaner {
-    Write-Info "Daftar Startup User (HKCU Run) yang aktif saat ini:"
-    $runPath = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
-    if (-not (Test-Path $runPath)) {
-        Write-Ok "Tidak ada item Startup user."
-        return
+    Write-Info "Daftar Startup User & Sistem (Run Registry) yang aktif:"
+    $items = @()
+    foreach ($rp in @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Run', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run')) {
+        if (Test-Path $rp) {
+            $scope = if ($rp -like 'HKCU*') { 'User' } else { 'Sistem' }
+            $props = (Get-ItemProperty $rp).PSObject.Properties | Where-Object { $_.Name -notmatch '^PS' }
+            foreach ($p in $props) {
+                $items += [PSCustomObject]@{
+                    Scope = $scope
+                    Path  = $rp
+                    Name  = $p.Name
+                    Value = $p.Value
+                }
+            }
+        }
     }
-    $props = (Get-ItemProperty $runPath).PSObject.Properties | Where-Object { $_.Name -notmatch '^PS' }
-    if (-not $props) {
-        Write-Ok "Startup user sudah kosong."
+
+    if ($items.Count -eq 0) {
+        Write-Ok "Daftar Startup Run sudah kosong."
         return
     }
 
-    $list = @($props)
-    for ($i = 0; $i -lt $list.Count; $i++) {
-        Write-Host ("  [{0}] {1} -> {2}" -f ($i + 1), $list[$i].Name, $list[$i].Value)
+    for ($i = 0; $i -lt $items.Count; $i++) {
+        $tag = if ($items[$i].Name -match 'SecurityHealth|RtkAud|Realtek|Nv|EPLTarget') { " [Penting/Driver]" } else { "" }
+        Write-Host ("  [{0}] ({1}) {2}{3} -> {4}" -f ($i + 1), $items[$i].Scope, $items[$i].Name, $tag, $items[$i].Value)
     }
     Write-Host ""
     $pick = Read-Host "Masukkan nomor yang ingin dimatikan (pisahkan koma, mis. 1,2) atau Enter untuk batal"
@@ -365,10 +417,35 @@ function Invoke-StartupCleaner {
 
     foreach ($tok in ($pick -split ',')) {
         $idx = 0
-        if ([int]::TryParse($tok.Trim(), [ref]$idx) -and $idx -ge 1 -and $idx -le $list.Count) {
-            $name = $list[$idx - 1].Name
-            Remove-ItemProperty -Path $runPath -Name $name -ErrorAction SilentlyContinue
-            Write-Ok "Startup dinonaktifkan: $name"
+        if ([int]::TryParse($tok.Trim(), [ref]$idx) -and $idx -ge 1 -and $idx -le $items.Count) {
+            $target = $items[$idx - 1]
+            Remove-ItemProperty -Path $target.Path -Name $target.Name -ErrorAction SilentlyContinue
+            Write-Ok ("Startup dinonaktifkan ({0}): {1}" -f $target.Scope, $target.Name)
+        }
+    }
+}
+
+function Invoke-HibernateToggle {
+    if (-not (Test-IsAdmin)) {
+        Write-Warn "Mengubah status Hibernate membutuhkan Administrator."
+        return
+    }
+    $hibFile = "$env:SystemDrive\hiberfil.sys"
+    if (Test-Path $hibFile) {
+        $szGB = [math]::Round((Get-Item $hibFile -Force).Length / 1GB, 2)
+        Write-Info "Saat ini Hibernate AKTIF (memakan $szGB GB SSD di hiberfil.sys)."
+        $c = Read-Host "Matikan Hibernate untuk menghemat $szGB GB SSD? (y/N)"
+        if ($c -match '^[Yy]') {
+            powercfg -h off
+            Write-Ok "Hibernate dimatikan! $szGB GB SSD langsung dibersihkan."
+        }
+    } else {
+        Write-Info "Saat ini Hibernate NONAKTIF (SSD sudah hemat)."
+        $c = Read-Host "Aktifkan kembali Hibernate? (y/N)"
+        if ($c -match '^[Yy]') {
+            powercfg -h on
+            Set-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power' 'HiberbootEnabled' 0
+            Write-Ok "Hibernate diaktifkan kembali (Fast Startup tetap dimatikan)."
         }
     }
 }
@@ -380,11 +457,13 @@ function Invoke-SystemHealthRepair {
     }
     Write-Info "Memeriksa integritas disk (chkdsk C: /scan)..."
     chkdsk C: /scan
+    Write-Info "Membersihkan backup komponen update lama (DISM StartComponentCleanup)..."
+    DISM /Online /Cleanup-Image /StartComponentCleanup
     Write-Info "Memperbaiki image Windows (DISM RestoreHealth)..."
     DISM /Online /Cleanup-Image /RestoreHealth
     Write-Info "Memverifikasi & memperbaiki file sistem Windows (sfc /scannow)..."
     sfc /scannow
-    Write-Ok "Pemeriksaan dan perbaikan sistem selesai."
+    Write-Ok "Pemeriksaan, pembersihan komponen, dan perbaikan sistem selesai."
 }
 
 function Invoke-RestoreDefaults {
@@ -392,8 +471,9 @@ function Invoke-RestoreDefaults {
         Write-Warn "Mengembalikan pengaturan sistem memerlukan PowerShell Administrator."
         return
     }
-    Write-Info "Mengembalikan service, Widgets, & efek animasi ke default Windows..."
-    foreach ($svc in @('SysMain', 'WSearch')) {
+    Write-Info "Mengembalikan svchost split, service, Widgets, & efek animasi ke default Windows..."
+    Set-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control' 'SvcHostSplitThresholdInKB' 3670016
+    foreach ($svc in @('SysMain', 'WSearch', 'DoSvc', 'OneSyncSvc')) {
         if (Get-Service -Name $svc -ErrorAction SilentlyContinue) {
             Set-Service -Name $svc -StartupType Automatic -ErrorAction SilentlyContinue
             Start-Service -Name $svc -ErrorAction SilentlyContinue
@@ -402,10 +482,11 @@ function Invoke-RestoreDefaults {
     Remove-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Dsh' -Name 'AllowNewsAndInterests' -ErrorAction SilentlyContinue
     Remove-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsCopilot' -Name 'TurnOffWindowsCopilot' -ErrorAction SilentlyContinue
     Remove-ItemProperty -Path 'HKCU:\Software\Policies\Microsoft\Windows\WindowsCopilot' -Name 'TurnOffWindowsCopilot' -ErrorAction SilentlyContinue
+    Remove-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Search' -Name 'EnableDynamicContentInWSB','DisableWebSearch','ConnectedSearchUseWeb','AllowSearchToUseLocation' -ErrorAction SilentlyContinue
     Remove-ItemProperty -Path 'HKCU:\Software\Policies\Microsoft\Windows\Explorer' -Name 'DisableSearchBoxSuggestions' -ErrorAction SilentlyContinue
     Set-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\BackgroundAccessApplications' 'GlobalUserDisabled' 0
     Set-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\AppPrivacy' 'LetAppsRunInBackground' 0
-    Remove-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' -Name 'StartupBoostEnabled','BackgroundModeEnabled' -ErrorAction SilentlyContinue
+    Remove-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' -Name 'StartupBoostEnabled','BackgroundModeEnabled','AllowPrelaunch','TabPreloading' -ErrorAction SilentlyContinue
     Remove-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Google\Chrome' -Name 'BackgroundModeEnabled' -ErrorAction SilentlyContinue
     Set-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects' 'VisualFXSetting' 0
     Set-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' 'EnableTransparency' 1
@@ -413,11 +494,11 @@ function Invoke-RestoreDefaults {
     Write-Ok "Pengaturan default Windows telah dipulihkan. Silakan restart laptop."
 }
 
-function Invoke-AllWorkSafeUltraLight {
+function Invoke-AllWorkSafeMaxLight {
     $before = Get-SystemSnapshot
     New-SafeRestorePoint
     Invoke-StorageCleanup
-    Invoke-WorkSafeLowRamOptimization
+    Invoke-WorkSafeMaxLowRamOptimization
     Invoke-UiAndResponsivenessTweaks
     Invoke-SafeBloatwareRemoval
     Invoke-RamTrim
@@ -426,25 +507,22 @@ function Invoke-AllWorkSafeUltraLight {
     Write-Host ""
     Write-Host "======================================================================" -ForegroundColor Green
     Write-Ok ("SELESAI! RAM Sebelum: {0} GB -> Sesudah: {1} GB ({2}%)" -f $before.UsedRamGB, $after.UsedRamGB, $after.UsedRamPct)
+    Write-Info "PENTING: Restart laptop sekali agar penggabungan svchost.exe & policy penuh aktif (~1.8 - 2.8 GB RAM idle)."
     if ($after.UsedRamGB -gt 3.0) {
-        Write-Warn "RAM saat ini masih di atas 3.0 GB karena ada aplikasi kerja/browser/game yang sedang terbuka."
-        Write-Info "Tutup tab browser atau launcher yang tidak dipakai & restart laptop untuk lihat RAM idle sebenarnya."
         Show-TopProcesses
-    } else {
-        Write-Ok "Target RAM ringan (<= 3 GB) TERCAPAI & siap dipakai kerja!"
     }
     Write-Host "======================================================================" -ForegroundColor Green
 }
 
 if ($env:WINOPT_AUTO -eq '1') {
     Show-Header
-    Invoke-AllWorkSafeUltraLight
+    Invoke-AllWorkSafeMaxLight
     return
 }
 
 if (-not (Test-IsAdmin) -and [Environment]::UserInteractive -and $env:WINOPT_SKIP_ELEVATE -ne '1') {
     Show-Header
-    Write-Warn "Skrip berjalan tanpa hak Administrator. Untuk RAM idle <= 3 GB, wajib Mode Admin."
+    Write-Warn "Skrip berjalan tanpa hak Administrator. Untuk RAM idle 1.8-2.8 GB, wajib Mode Admin."
     $ans = Read-Host "Buka ulang jendela PowerShell Administrator sekarang? (Y/n)"
     if ($ans -eq '' -or $ans -match '^[Yy]') {
         $cmd = "irm 'https://raw.githubusercontent.com/NourAnisa/win-optimezer/main/optimize.ps1' | iex"
@@ -456,14 +534,15 @@ if (-not (Test-IsAdmin) -and [Environment]::UserInteractive -and $env:WINOPT_SKI
 :mainLoop while ($true) {
     Show-Header
     Write-Host " Pilih menu optimasi:" -ForegroundColor White
-    Write-Host "  [1] MODE ULTRA-RINGAN AMAN KERJA (Target Idle <= 3 GB: Bersih + Low-RAM + UI + Trim)" -ForegroundColor Green
+    Write-Host "  [1] LEVEL AMAN MAKSIMAL (Target Idle 1.8-2.8 GB: Konsolidasi svchost + Low-RAM + Bersih + Trim)" -ForegroundColor Green
     Write-Host "  [2] Bersihkan Storage, Temp, Browser Cache, & Recycle Bin"
-    Write-Host "  [3] Matikan Service, Widgets, Copilot, & Background Pemakan RAM/CPU"
+    Write-Host "  [3] Optimasi Service, Konsolidasi svchost, Widgets, Copilot, & Background RAM/CPU"
     Write-Host "  [4] Percepat Tampilan UI (Matikan animasi berat, jaga font tetap tajam)"
-    Write-Host "  [5] Hapus Bloatware Bawaan Windows (Office, Store, Foto, Kalkulator tetap aman)"
-    Write-Host "  [6] Cek Kesehatan Disk & Perbaiki File Sistem (chkdsk + DISM + SFC)"
+    Write-Host "  [5] Hapus Paket Widgets WebExperience & Bloatware Bawaan Aman"
+    Write-Host "  [6] Bersihkan WinSxS & Perbaiki File Sistem (chkdsk + DISM + SFC)"
     Write-Host "  [7] Lihat 10 Proses Pemakan RAM/CPU Terbesar Saat Ini"
-    Write-Host "  [8] Kelola & Matikan Startup Aplikasi yang Tidak Diperlukan"
+    Write-Host "  [8] Startup Manager (Matikan Aplikasi Autostart Tidak Perlu)"
+    Write-Host "  [H] Matikan / Nyalakan Hibernate (Hemat 3-6 GB SSD)"
     Write-Host "  [T] Trim RAM Sekarang (Kosongkan Working Set RAM instan)"
     Write-Host "  [R] Kembalikan Pengaturan Default Windows (Revert)"
     Write-Host "  [0] Keluar"
@@ -473,14 +552,15 @@ if (-not (Test-IsAdmin) -and [Environment]::UserInteractive -and $env:WINOPT_SKI
     if ([string]::IsNullOrWhiteSpace($choice)) { $choice = '1' }
 
     switch ($choice.ToUpper()) {
-        '1' { Invoke-AllWorkSafeUltraLight }
+        '1' { Invoke-AllWorkSafeMaxLight }
         '2' { Invoke-StorageCleanup }
-        '3' { Invoke-WorkSafeLowRamOptimization }
+        '3' { Invoke-WorkSafeMaxLowRamOptimization }
         '4' { Invoke-UiAndResponsivenessTweaks }
         '5' { Invoke-SafeBloatwareRemoval }
         '6' { Invoke-SystemHealthRepair }
         '7' { Show-TopProcesses }
         '8' { Invoke-StartupCleaner }
+        'H' { Invoke-HibernateToggle }
         'T' { Invoke-RamTrim }
         'R' { Invoke-RestoreDefaults }
         '0' { break mainLoop }
